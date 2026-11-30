@@ -175,3 +175,5 @@ void app_speak_dump(void);
 #endif
 
 #define FELUCCA_ID_WHOLE 1
+
+#define FELUCCA_USB_DYNAMIC_PRODUCT 1

@@ -1835,12 +1835,18 @@ static void knob_set(int k, int v)
             if (v) {
                 ks_remote_previous_usb = usb_host_requested;
                 ks_remote_mode = 1u;
+#ifndef PLAT_HOST
+                usb_product_switch(1u);
+#endif
                 usb_host_requested = 0u;
                 usb_host_reason = 0u;
                 plat_usb_host(0);
                 say("REMOTE FM1", "USB CLIENT");
             } else {
                 ks_remote_mode = 0u;
+#ifndef PLAT_HOST
+                usb_product_switch(0u);
+#endif
                 usb_host_requested = ks_remote_previous_usb;
                 usb_host_reason = 0u;
                 plat_usb_host(usb_host_requested);
