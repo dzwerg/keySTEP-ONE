@@ -15,6 +15,11 @@ static uint32_t ks_rf_seq;
 static uint32_t ks_rf_resets;
 static uint8_t ks_rf_ready;
 static uint8_t ks_rf_transport;
+static uint8_t ks_rf_session;
+static uint8_t ks_rf_session_transport;
+static uint16_t ks_rf_keepalive;
+static uint32_t ks_rf_last_rx;
+static uint32_t ks_rf_last_panel;
 
 static int ks_rf_send(uint32_t cmd,
                       const uint8_t *body,
@@ -82,12 +87,26 @@ static void ks_rf_hello(void)
     rf_wr16(h+RFM_HELLO_CAPS, 0);
 
     h[RFM_HELLO_INFLIGHT] = 1;
-    h[RFM_HELLO_SESSION] = 0;
+    h[RFM_HELLO_SESSION] = ks_rf_session;
 
     for (i = 0; i < sizeof(ver)-1 && i < 8; i++)
         h[RFM_HELLO_FWVER+i] = ver[i];
 
     ks_rf_send(RF_HELLO_R, h, sizeof(h));
+}
+
+static void ks_rf_panel(void)
+{
+    uint8_t b[RFM_PANEL_LEN] = {0};
+
+    rf_wr32(b + RFM_PANEL_KEYS, plat_keys());
+    rf_wr16(b + RFM_PANEL_BUTTONS, plat_buttons());
+
+    b[RFM_PANEL_FLAGS] =
+        ks_rf_session ? RFM_PANEL_F_SESSION : 0u;
+
+    ks_rf_send(RFM_PANEL_R, b, sizeof(b));
+    ks_rf_last_panel = plat_ms();
 }
 
 static void ks_rf_message(void *ctx,
@@ -98,6 +117,28 @@ static void ks_rf_message(void *ctx,
     (void)ctx;
 
     if (!ks_remote_mode) return;
+
+    ks_rf_last_rx = plat_ms();
+
+    if (cmd == RFM_SESSION && len >= 1u) {
+        ks_rf_session = body[0] != 0u;
+        ks_rf_session_transport = ks_rf_transport;
+
+        ks_rf_keepalive = len >= 3u ?
+            (uint16_t)(body[1] | ((uint16_t)body[2] << 8)) : 0u;
+
+        ks_rf_send(RFM_ACK, body, 0u);
+
+        if (ks_rf_session)
+            ks_rf_panel();
+
+        return;
+    }
+
+    if (cmd == RFM_PANEL_REQ) {
+        ks_rf_panel();
+        return;
+    }
 
     if (cmd == RF_HELLO && len == 0)
         ks_rf_hello();
@@ -111,7 +152,15 @@ static void ks_rf_poll(void)
     uint8_t b[128];
     uint32_t n, k;
 
+    if (!ks_remote_mode)
+        ks_rf_session = 0u;
+
+    if (ks_rf_session && ks_rf_keepalive &&
+        plat_ms() - ks_rf_last_rx >= ks_rf_keepalive)
+        ks_rf_session = 0u;
+
     if (!ks_rf_ready || ks_rf_resets != usb.resets) {
+        ks_rf_session = 0u;
         ks_rf_parser = (rf_bk_t){.hn = 0};
         ks_rf_resets = usb.resets;
         ks_rf_seq = 0;
@@ -131,6 +180,12 @@ static void ks_rf_poll(void)
 
     if (!usb.up || !usb.config || usb.suspended)
         return;
+
+    if (ks_rf_session &&
+        plat_ms() - ks_rf_last_panel >= 500u) {
+        ks_rf_transport = ks_rf_session_transport;
+        ks_rf_panel();
+    }
 
     for (k = 0; k < 4; k++) {
         if (!usb_vendor_avail())

@@ -24,6 +24,9 @@ static volatile uint8_t in_tick;
 void ctl_send(uint32_t pkt, uint32_t to)
 {
     uint32_t f = 0;
+    if (ks_remote_mode)
+        return;
+
     ksal_program_observe(pkt); /* remember actual program messages */
     if (!in_tick)
         f = plat_lock();
@@ -75,7 +78,7 @@ void app_init(void)
 }
 void app_render(int32_t *lr, uint32_t n, uint32_t gain_q12)
 {
-    if (proj.sound == SOUND_OFF)
+    if (ks_remote_mode || proj.sound == SOUND_OFF)
         gm_skip(lr, n);
     else
         gm_render(lr, n, gain_q12);
@@ -86,7 +89,7 @@ void app_panic(void) { ks_live_notes_clear(); gm_panic(); }
 void app_tick(void)
 {
     in_tick = 1;
-    engine_tick();
+    if (!ks_remote_mode) engine_tick();
     in_tick = 0;
 }
 void app_ui_init(void)
