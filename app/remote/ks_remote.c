@@ -33,18 +33,65 @@ static uint16_t ks_rf_rowbuf[RFM_W];
 static uint32_t ks_rf_frame_bytes;
 static uint32_t ks_rf_frame_error;
 
+#define KS_RF_STAGE_PX 960u
+
+static uint16_t ks_rf_stage[2][KS_RF_STAGE_PX];
+
+static struct {
+    uint32_t x, y, w, n, half;
+} ks_rf_rows;
+
+static void ks_rf_rows_flush(void)
+{
+    if (!ks_rf_rows.n)
+        return;
+
+    lcd_sync();
+
+    lcd_blit(
+        ks_rf_rows.x,
+        ks_rf_rows.y,
+        ks_rf_rows.w,
+        ks_rf_rows.n,
+        ks_rf_stage[ks_rf_rows.half]
+    );
+
+    ks_rf_rows.half ^= 1u;
+    ks_rf_rows.n = 0u;
+}
+
 static void ks_rf_row(void *ctx,
                       uint32_t x, uint32_t y,
                       uint32_t w, const uint16_t *px)
 {
+    uint16_t *dst;
+    uint32_t i;
+
     (void)ctx;
 
     if (!ks_remote_mode || !ks_rf_session)
         return;
 
-    lcd_sync();
-    lcd_blit(x, y, w, 1u, px);
-    lcd_sync();
+    if (ks_rf_rows.n &&
+        (x != ks_rf_rows.x ||
+         w != ks_rf_rows.w ||
+         y != ks_rf_rows.y + ks_rf_rows.n ||
+         (ks_rf_rows.n + 1u) * w > KS_RF_STAGE_PX))
+        ks_rf_rows_flush();
+
+    if (!ks_rf_rows.n) {
+        ks_rf_rows.x = x;
+        ks_rf_rows.y = y;
+        ks_rf_rows.w = w;
+    }
+
+    dst = ks_rf_stage[ks_rf_rows.half]
+          + ks_rf_rows.n * w;
+
+    for (i = 0; i < w; i++)
+        dst[i] = px[i];
+
+    ks_rf_rows.n++;
 }
 static const rfm_draw_t ks_rf_draw = {
     .fb = 0,
@@ -318,6 +365,8 @@ static void ks_rf_message(void *ctx,
         uint32_t start = plat_ms();
 
         rfm_draw_tiles(&ks_rf_draw, body, len, &r);
+        ks_rf_rows_flush();
+        lcd_sync();
 
         ks_rf_frame_bytes += len;
 
