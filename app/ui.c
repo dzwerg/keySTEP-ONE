@@ -388,8 +388,13 @@ static void ks_home_midi_observe(uint32_t st,uint32_t note,uint32_t velocity)
         ui.live_midi_stamp[ch]=0u;
     }
 }
+static volatile uint8_t ks_remote_mode;
+
 static void midi_in(void)
 {
+    if (ks_remote_mode)
+        return;
+
     uint32_t pkt;
     int port;
     while (plat_midi_in(&pkt, &port)) {
@@ -526,8 +531,9 @@ static void ks_ed_init(void){
 /* KSTEP_HOME_TRACK_KNOBS_V054: HOME K1=MIDI CH1..16/ALL, K4=-/SOLO/MUTE. */
 /* KSTEP_USB_BT_K2_V1: volatile USB role, always CLIENT at boot. */
 /* KSTEP_USB_HOST_DIAG_V055: volatile evidence, NEVER saved to the project. */
-static uint8_t ks_remote_mode;
+
 static uint8_t ks_remote_previous_usb;
+static uint8_t ks_remote_previous_ble;
 static uint8_t usb_host_requested;
 static uint8_t usb_host_reason; /* 0 none, 1 no MIDI interface, 2 low speed, 3 link lost */
 static const char *usb_host_status(void)
@@ -1834,6 +1840,13 @@ static void knob_set(int k, int v)
 
             if (v) {
                 ks_remote_previous_usb = usb_host_requested;
+
+                ks_remote_previous_ble =
+                    !proj.ble_off &&
+                    (plat_ble_state() == BLE_READY ||
+                     plat_ble_state() == BLE_STARTING);
+
+                plat_ble_enable(0);
                 ks_remote_mode = 1u;
 #ifndef PLAT_HOST
                 usb_product_switch(1u);
@@ -1850,6 +1863,10 @@ static void knob_set(int k, int v)
                 usb_host_requested = ks_remote_previous_usb;
                 usb_host_reason = 0u;
                 plat_usb_host(usb_host_requested);
+
+                if (ks_remote_previous_ble)
+                    plat_ble_enable(1);
+
                 say("KEYSTEP ONE", "LOCAL MODE");
             }
 

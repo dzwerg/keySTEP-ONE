@@ -107,6 +107,9 @@ int app_sysex(const uint8_t *p,uint32_t n)
     if (ks_rf_sysex(p,n))
         return 1;
 
+    if (ks_remote_mode)
+        return 1;
+
     return ksm2_rx_sysex(p,n);
 }
 
@@ -129,6 +132,7 @@ void app_frame(void)
 
         ks_rf_poll();
         ks_rf_input();
+        if (ks_remote_mode) ks_rf_trs_poll();
         return;
     }
 
@@ -139,7 +143,9 @@ void app_frame(void)
 
         ks_rf_display_owner = 0u;
 
-        ui_init();
+        memset(ui.sig, 0, sizeof(ui.sig));
+
+        /* Preserve the existing KEYSTEP workspace. */
     }
 #endif
 
@@ -152,6 +158,7 @@ void app_input_only(void)
 #ifndef PLAT_HOST
     if (ks_remote_mode) {
         ks_rf_input();
+        if (ks_remote_mode) ks_rf_trs_poll();
         return;
     }
 #endif

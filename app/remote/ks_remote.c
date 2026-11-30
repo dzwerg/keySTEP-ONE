@@ -8,12 +8,7 @@
 #include "rfm_draw.h"
 #include "rfm_draw.c"
 
-#define KS_RF_BODY_MAX 4096u
 
-static rf_bk_t ks_rf_parser;
-static rf_tstats_t ks_rf_stats;
-static uint8_t ks_rf_body[KS_RF_BODY_MAX];
-static uint32_t ks_rf_seq;
 static uint32_t ks_rf_resets;
 static uint8_t ks_rf_ready;
 static uint8_t ks_rf_transport;
@@ -204,6 +199,29 @@ static void ks_rf_midi(uint32_t st, uint32_t d1, uint32_t d2)
     plat_midi_send(pkt3(st, d1, d2), TO_USB);
 }
 
+static uint8_t ks_rf_exit_pending;
+static uint32_t ks_rf_exit_time;
+
+static void ks_rf_release_panel(void)
+{
+    uint32_t i;
+
+    for (i = 0; i < RFM_NKEYS; i++)
+        if (ks_rf_keys & (1u << i))
+            ks_rf_midi(
+                0x80u | RFM_MIDI_KEY_CH,
+                RFM_MIDI_KEY_NOTE0 + i, 0u);
+
+    for (i = 0; i < RFM_NBTN; i++)
+        if (ks_rf_buttons & (1u << i))
+            ks_rf_midi(
+                0x80u | RFM_MIDI_BTN_CH,
+                i, 0u);
+
+    ks_rf_keys = 0u;
+    ks_rf_buttons = 0u;
+}
+
 static void ks_rf_input(void)
 {
     uint32_t keys = plat_keys();
@@ -212,6 +230,27 @@ static void ks_rf_input(void)
     uint32_t ch, i;
     int32_t master, e, d;
 
+        if (ks_rf_exit_pending) {
+        if (now - ks_rf_exit_time >= 150u) {
+            ks_rf_exit_pending = 0u;
+            ks_rf_session = 0u;
+            ks_rf_ack_pending = 0u;
+            ks_rf_frame_bytes = 0u;
+            ks_rf_frame_error = 0u;
+
+            lcd_sync();
+
+            plat_lights(0, 0, 0, 0, 0);
+            plat_lights_mid(0, 0);
+
+            knob_set(K_OPMODE, 0);
+
+            ui.keys = keys;
+            ui.btn = buttons;
+        }
+        return;
+    }
+
     /* GLO long: return to keySTEP ONE. */
     if (buttons & (1u << B_GLO)) {
         if (!ks_rf_glo_held) {
@@ -219,10 +258,13 @@ static void ks_rf_input(void)
             ks_rf_glo_start = now;
         } else if (now - ks_rf_glo_start >= 1000u) {
             ks_rf_glo_held = 0u;
+
+            ks_rf_release_panel();
+
             ks_rf_session = 0u;
-            knob_set(K_OPMODE, 0);
-            ui.keys = keys;
-            ui.btn = buttons;
+            ks_rf_exit_pending = 1u;
+            ks_rf_exit_time = now;
+
             return;
         }
     } else {
@@ -313,33 +355,86 @@ static int ks_rf_send(uint32_t cmd,
                       const uint8_t *body,
                       uint32_t n)
 {
-    uint8_t h[RF_BK_HDR];
+    uint8_t frame[160];
+    uint32_t size;
 
-    if (ks_rf_transport == RF_T_SX) {
-        uint8_t frame[160];
-        uint32_t size;
+    if (rf_packed_len(n) + 6u > sizeof(frame))
+        return 0;
 
-        if (rf_packed_len(n) + 6u > sizeof(frame))
-            return 0;
+    size = rf_sx_encode(cmd, body, n, frame);
 
-        size = rf_sx_encode(cmd, body, n, frame);
+    if (plat_sysex_room() < size)
+        return 0;
 
-        if (plat_sysex_room() < size)
-            return 0;
+    return plat_sysex_send(frame, size) == 0;
+}
 
-        return plat_sysex_send(frame, size) == 0;
+static uint8_t ks_rf_trs[RFM_MIDI_IN_MAX];
+static uint32_t ks_rf_trs_n;
+
+static void ks_rf_trs_flush(void)
+{
+    if (!ks_rf_session) {
+        ks_rf_trs_n = 0u;
+        return;
     }
 
-    if (usb_vendor_room() < RF_BK_HDR + n)
-        return 0;
+    if (!ks_rf_trs_n)
+        return;
 
-    rf_bk_header(h, cmd, n, ks_rf_seq);
+    ks_rf_transport = ks_rf_session_transport;
 
-    if (usb_vendor_send(h, RF_BK_HDR, body, n) != 1)
-        return 0;
+    if (ks_rf_send(RFM_MIDI_IN,
+                   ks_rf_trs, ks_rf_trs_n))
+        ks_rf_trs_n = 0u;
+}
 
-    ks_rf_seq++;
-    return 1;
+static void ks_rf_trs_poll(void)
+{
+    uint32_t pkt, st, n, i, k;
+    int port;
+
+    ks_rf_trs_flush();
+
+    for (k = 0; k < 64u; k++) {
+
+        uint32_t f = plat_lock();
+        int have = plat_midi_in(&pkt, &port);
+        plat_unlock(f);
+
+        if (!have)
+            break;
+
+        if (port != PORT_TRS || !ks_rf_session)
+            continue;
+
+        st = (pkt >> 8) & 0xFFu;
+
+        if ((st & 0xF0u) == 0xA0u ||
+            (st & 0xF0u) == 0xD0u)
+            continue;
+
+        if (st == 0xF8u || st == 0xFAu ||
+            st == 0xFBu || st == 0xFCu)
+            n = 1u;
+        else if (st >= 0x80u && st < 0xF0u)
+            n = (st & 0xE0u) == 0xC0u ? 2u : 3u;
+        else
+            continue;
+
+        if (ks_rf_trs_n + n > RFM_MIDI_IN_MAX)
+            ks_rf_trs_flush();
+
+        if (ks_rf_trs_n + n > RFM_MIDI_IN_MAX)
+            continue;
+
+        for (i = 0; i < n; i++)
+            ks_rf_trs[ks_rf_trs_n++] =
+                (uint8_t)((pkt >> (8u * (i + 1u))) &
+                         (i ? 0x7Fu : 0xFFu));
+    }
+
+    ks_rf_trs_flush();
 }
 
 static void ks_rf_hello(void)
@@ -358,21 +453,21 @@ static void ks_rf_hello(void)
     for (i = 0; i < sizeof(ver)-1 && i < 8; i++)
         h[17+i] = ver[i];
 
-    h[25] = ks_rf_transport == RF_T_SX ? 0x07u : 0x0Bu;
+    h[25] = RFM_TR_USB | RFM_TR_SX_HEARD;
     h[26] = 0;
 
-    rf_wr32(h+31, FELUCCA_VENDOR_IN_N);
-    rf_wr32(h+35, FELUCCA_VENDOR_OUT_N);
+    rf_wr32(h+31, 0u);
+    rf_wr32(h+35, 0u);
     rf_wr16(h+29, SXQ);
     rf_wr16(h+39, 128u);
-    rf_wr16(h+41, KS_RF_BODY_MAX);
+    rf_wr16(h+41, 0u);
 
     for (i = 0; i < sizeof(id)-1 && i < 8; i++)
         h[43+i] = id[i];
 
     rf_wr16(h+RFM_HELLO_SCREEN_W, 240);
     rf_wr16(h+RFM_HELLO_SCREEN_H, 240);
-    rf_wr16(h+RFM_HELLO_CAPS, RFM_CAP_RLE | RFM_CAP_PAL | RFM_CAP_PLAY_GREEN);
+    rf_wr16(h+RFM_HELLO_CAPS, RFM_CAP_RLE | RFM_CAP_PAL | RFM_CAP_PLAY_GREEN | RFM_CAP_MIDI_IN);
 
     h[RFM_HELLO_INFLIGHT] = 1;
     h[RFM_HELLO_SESSION] = ks_rf_session;
@@ -413,7 +508,7 @@ static void ks_rf_message(void *ctx,
 {
     (void)ctx;
 
-    if (!ks_remote_mode) return;
+    if (!ks_remote_mode || ks_rf_exit_pending) return;
 
     ks_rf_last_rx = plat_ms();
 
@@ -503,8 +598,6 @@ static void ks_rf_message(void *ctx,
 
 static void ks_rf_poll(void)
 {
-    uint8_t b[128];
-    uint32_t n, k;
 
     if (!ks_remote_mode)
         ks_rf_session = 0u;
@@ -515,16 +608,9 @@ static void ks_rf_poll(void)
 
     if (!ks_rf_ready || ks_rf_resets != usb.resets) {
         ks_rf_session = 0u;
-        ks_rf_parser = (rf_bk_t){.hn = 0};
         ks_rf_resets = usb.resets;
-        ks_rf_seq = 0;
 
-        rf_body_init(&ks_rf_parser.b,
-                     &ks_rf_stats,
-                     ks_rf_body,
-                     sizeof(ks_rf_body),
-                     ks_rf_message,
-                     0);
+
 
         ks_rf_ready = 1;
     }
@@ -552,18 +638,7 @@ static void ks_rf_poll(void)
         ks_rf_panel();
     }
 
-    for (k = 0; k < 4; k++) {
-        if (!usb_vendor_avail())
-            break;
 
-        n = usb_vendor_read(b, sizeof(b));
-
-        if (!n)
-            break;
-
-        ks_rf_transport = RF_T_BK;
-        rf_bk_feed(&ks_rf_parser, b, n);
-    }
 }
 
 static int ks_rf_sysex(const uint8_t *p, uint32_t n)
