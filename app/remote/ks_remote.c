@@ -5,8 +5,10 @@
 
 #include "remote_proto.h"
 #include "rfm1.h"
+#include "rfm_draw.h"
+#include "rfm_draw.c"
 
-#define KS_RF_BODY_MAX 256u
+#define KS_RF_BODY_MAX 4096u
 
 static rf_bk_t ks_rf_parser;
 static rf_tstats_t ks_rf_stats;
@@ -26,6 +28,31 @@ static int16_t ks_rf_enc[RFM_NENC];
 static int32_t ks_rf_master = -1;
 static uint32_t ks_rf_glo_start;
 static uint8_t ks_rf_glo_held;
+
+static uint16_t ks_rf_rowbuf[RFM_W];
+static uint32_t ks_rf_frame_bytes;
+static uint32_t ks_rf_frame_error;
+
+static void ks_rf_row(void *ctx,
+                      uint32_t x, uint32_t y,
+                      uint32_t w, const uint16_t *px)
+{
+    (void)ctx;
+
+    if (!ks_remote_mode || !ks_rf_session)
+        return;
+
+    lcd_sync();
+    lcd_blit(x, y, w, 1u, px);
+    lcd_sync();
+}
+static const rfm_draw_t ks_rf_draw = {
+    .fb = 0,
+    .dirty = 0,
+    .ctx = 0,
+    .row = ks_rf_row,
+    .rowbuf = ks_rf_rowbuf
+};
 
 static const uint8_t ks_rf_btn_map[RFM_NBTN] = {
     B_OCTDN, B_OCTUP, B_FX, B_SEL,
@@ -215,7 +242,7 @@ static void ks_rf_hello(void)
     rf_wr32(h+31, FELUCCA_VENDOR_IN_N);
     rf_wr32(h+35, FELUCCA_VENDOR_OUT_N);
     rf_wr16(h+29, SXQ);
-    rf_wr16(h+39, 128u);
+    rf_wr16(h+39, 4096u);
     rf_wr16(h+41, KS_RF_BODY_MAX);
 
     for (i = 0; i < sizeof(id)-1 && i < 8; i++)
@@ -223,7 +250,7 @@ static void ks_rf_hello(void)
 
     rf_wr16(h+RFM_HELLO_SCREEN_W, 240);
     rf_wr16(h+RFM_HELLO_SCREEN_H, 240);
-    rf_wr16(h+RFM_HELLO_CAPS, 0);
+    rf_wr16(h+RFM_HELLO_CAPS, RFM_CAP_RLE | RFM_CAP_PAL);
 
     h[RFM_HELLO_INFLIGHT] = 1;
     h[RFM_HELLO_SESSION] = ks_rf_session;
@@ -282,6 +309,42 @@ static void ks_rf_message(void *ctx,
 
         if (ks_rf_session)
             ks_rf_panel();
+
+        return;
+    }
+
+    if (cmd == RFM_TILES && ks_rf_session) {
+        rfm_draw_res_t r;
+        uint32_t start = plat_ms();
+
+        rfm_draw_tiles(&ks_rf_draw, body, len, &r);
+
+        ks_rf_frame_bytes += len;
+
+        if (r.err)
+            ks_rf_frame_error = 1u;
+
+        if (r.err != RFM_DRAW_E_HDR &&
+            (r.flags & RFM_TILES_F_END)) {
+
+            uint8_t ack[RFM_ACK_LEN] = {0};
+
+            rf_wr16(ack, r.frame);
+
+            ack[2] = ks_rf_frame_error ?
+                RFM_ACK_DECODE_ERR : 0u;
+
+            rf_wr32(ack + 3,
+                    (plat_ms() - start) * 1000u);
+
+            rf_wr32(ack + 7, ks_rf_frame_bytes);
+
+            ks_rf_send(RFM_FRAME_ACK,
+                       ack, sizeof(ack));
+
+            ks_rf_frame_bytes = 0u;
+            ks_rf_frame_error = 0u;
+        }
 
         return;
     }
@@ -354,7 +417,7 @@ static void ks_rf_poll(void)
 
 static int ks_rf_sysex(const uint8_t *p, uint32_t n)
 {
-    uint8_t body[128];
+    static uint8_t body[4096];
     uint32_t len;
 
     if (n < 4u || p[0] != RF_SX_ID0 ||
