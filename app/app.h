@@ -169,7 +169,7 @@ void app_speak_dump(void);
 
 #ifndef PLAT_HOST
 #define FELUCCA_VENDOR 1
-#define FELUCCA_VENDOR_IN_N 2048u
-#define FELUCCA_VENDOR_OUT_N 2048u
+#define FELUCCA_VENDOR_IN_N 1024u
+#define FELUCCA_VENDOR_OUT_N 1024u
 #define FELUCCA_VENDOR_RING_ATTR PLAT_POOL
 #endif

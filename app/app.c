@@ -98,7 +98,13 @@ void app_ui_init(void)
     booted = 1;
 }
 int app_sysex(const uint8_t *p,uint32_t n) { return ksm2_rx_sysex(p,n); }
-void app_frame(void) { ui_frame(); }
+#include "remote/ks_remote.c"
+
+void app_frame(void)
+{
+    ks_rf_poll();
+    ui_frame();
+}
 void app_input_only(void) { ui_input_only(); }
 void app_say(const char *a, const char *b) { ui_say(a, b); }
 void app_splash(void)                    /* ui.c's paper and ink */
