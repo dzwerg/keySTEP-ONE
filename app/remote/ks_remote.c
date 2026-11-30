@@ -14,12 +14,28 @@ static uint8_t ks_rf_body[KS_RF_BODY_MAX];
 static uint32_t ks_rf_seq;
 static uint32_t ks_rf_resets;
 static uint8_t ks_rf_ready;
+static uint8_t ks_rf_transport;
 
 static int ks_rf_send(uint32_t cmd,
                       const uint8_t *body,
                       uint32_t n)
 {
     uint8_t h[RF_BK_HDR];
+
+    if (ks_rf_transport == RF_T_SX) {
+        uint8_t frame[160];
+        uint32_t size;
+
+        if (rf_packed_len(n) + 6u > sizeof(frame))
+            return 0;
+
+        size = rf_sx_encode(cmd, body, n, frame);
+
+        if (plat_sysex_room() < size)
+            return 0;
+
+        return plat_sysex_send(frame, size) == 0;
+    }
 
     if (usb_vendor_room() < RF_BK_HDR + n)
         return 0;
@@ -49,12 +65,13 @@ static void ks_rf_hello(void)
     for (i = 0; i < sizeof(ver)-1 && i < 8; i++)
         h[17+i] = ver[i];
 
-    h[25] = 0x0Bu;
+    h[25] = ks_rf_transport == RF_T_SX ? 0x07u : 0x0Bu;
     h[26] = 0;
 
     rf_wr32(h+31, FELUCCA_VENDOR_IN_N);
     rf_wr32(h+35, FELUCCA_VENDOR_OUT_N);
-    rf_wr16(h+39, 0);
+    rf_wr16(h+29, SXQ);
+    rf_wr16(h+39, 128u);
     rf_wr16(h+41, KS_RF_BODY_MAX);
 
     for (i = 0; i < sizeof(id)-1 && i < 8; i++)
@@ -93,7 +110,7 @@ static void ks_rf_poll(void)
     uint32_t n, k;
 
     if (!ks_rf_ready || ks_rf_resets != usb.resets) {
-        ks_rf_parser = (rf_bk_t){0};
+        ks_rf_parser = (rf_bk_t){.hn = 0};
         ks_rf_resets = usb.resets;
         ks_rf_seq = 0;
 
@@ -122,11 +139,42 @@ static void ks_rf_poll(void)
         if (!n)
             break;
 
+        ks_rf_transport = RF_T_BK;
         rf_bk_feed(&ks_rf_parser, b, n);
     }
 }
 
+static int ks_rf_sysex(const uint8_t *p, uint32_t n)
+{
+    uint8_t body[128];
+    uint32_t len;
+
+    if (n < 4u || p[0] != RF_SX_ID0 ||
+        p[1] != RF_SX_ID1 || p[2] != RF_SX_ID2)
+        return 0;
+
+    if (plat_usb_host_state() != USBH_OFF)
+        return 1;
+
+    if (n - 4u > rf_packed_len(sizeof(body)))
+        return 1;
+
+    len = rf_unpack7(p + 4u, n - 4u, body);
+
+    ks_rf_transport = RF_T_SX;
+    ks_rf_message(0, p[3], body, len);
+
+    return 1;
+}
+
 #else
+
+static int ks_rf_sysex(const uint8_t *p, uint32_t n)
+{
+    (void)p;
+    (void)n;
+    return 0;
+}
 
 static void ks_rf_poll(void) {}
 

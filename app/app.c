@@ -97,8 +97,15 @@ void app_ui_init(void)
         ui_say("BLUETOOTH OFF", "AFTER A CRASH");   /* not twice in a row: SAVE on Setup's Bluetooth page starts it */
     booted = 1;
 }
-int app_sysex(const uint8_t *p,uint32_t n) { return ksm2_rx_sysex(p,n); }
 #include "remote/ks_remote.c"
+
+int app_sysex(const uint8_t *p,uint32_t n)
+{
+    if (ks_rf_sysex(p,n))
+        return 1;
+
+    return ksm2_rx_sysex(p,n);
+}
 
 void app_frame(void)
 {
