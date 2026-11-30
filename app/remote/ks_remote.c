@@ -97,6 +97,8 @@ static void ks_rf_message(void *ctx,
 {
     (void)ctx;
 
+    if (!ks_remote_mode) return;
+
     if (cmd == RF_HELLO && len == 0)
         ks_rf_hello();
 

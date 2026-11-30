@@ -526,6 +526,8 @@ static void ks_ed_init(void){
 /* KSTEP_HOME_TRACK_KNOBS_V054: HOME K1=MIDI CH1..16/ALL, K4=-/SOLO/MUTE. */
 /* KSTEP_USB_BT_K2_V1: volatile USB role, always CLIENT at boot. */
 /* KSTEP_USB_HOST_DIAG_V055: volatile evidence, NEVER saved to the project. */
+static uint8_t ks_remote_mode;
+static uint8_t ks_remote_previous_usb;
 static uint8_t usb_host_requested;
 static uint8_t usb_host_reason; /* 0 none, 1 no MIDI interface, 2 low speed, 3 link lost */
 static const char *usb_host_status(void)
@@ -592,7 +594,7 @@ static void usb_host_events(void)
 /* what a knob edits: one of these */
 enum { K_VAL0, K_VAL1, K_VAL2, K_VAL3, K_CC0, K_CC1, K_CC2, K_CC3, K_ROOT, K_SCALE, K_VEL, K_HUMAN,
        K_AMODE, K_ARATE, K_AOCT, K_ARP, K_STEPS, K_HITS, K_ROT, K_NOTE, K_CLOCK, K_SEQCH, K_MASTER, K_GLOW,
-       K_TEMPO, K_SOUND, K_SNDIN, K_TOUCH, K_CURVE, K_ATM, K_ATS, K_DEV, K_BT, K_USBMODE, K_ARRTRACK, K_ARRPAT, K_ARRLEN, K_ARRCHAN, K_ARRMENU, K_EPAT, K_ELEN, K_EGATE, K_ECHANCE, K_ENOTE, K_EVELOCITY, K_HOMECHAN, K_HOMEMODE, K_HOMESUST, K_ARRMODE, K_ASLOT, K_ASONG, K_ACOUNT, K_SOVERLAY, K_PMPAT, K_PMLEN, K_PMTRACK, K_SGSONG, K_SGPAT, K_JPSLOT, K_JPLOOP, K_AGALBUM, K_AGSONG, K_AGVALUE, K_LVOL1, K_LVOL2, K_LVOL3, K_LVOL4, K_PCEXT, K_PCINT, K_PCCHAN, K_NONE };
+       K_TEMPO, K_SOUND, K_SNDIN, K_TOUCH, K_CURVE, K_ATM, K_ATS, K_DEV, K_BT, K_USBMODE, K_ARRTRACK, K_ARRPAT, K_ARRLEN, K_ARRCHAN, K_ARRMENU, K_EPAT, K_ELEN, K_EGATE, K_ECHANCE, K_ENOTE, K_EVELOCITY, K_HOMECHAN, K_HOMEMODE, K_HOMESUST, K_ARRMODE, K_ASLOT, K_ASONG, K_ACOUNT, K_SOVERLAY, K_PMPAT, K_PMLEN, K_PMTRACK, K_SGSONG, K_SGPAT, K_JPSLOT, K_JPLOOP, K_AGALBUM, K_AGSONG, K_AGVALUE, K_LVOL1, K_LVOL2, K_LVOL3, K_LVOL4, K_PCEXT, K_PCINT, K_PCCHAN, K_OPMODE, K_NONE };
 static const uint8_t VIEW_KNOB[NVIEWS][4] = {
     {K_HOMECHAN, K_HOMESUST, K_TEMPO, K_HOMEMODE},
     {K_ROOT, K_SCALE, K_NONE, K_NONE},
@@ -605,7 +607,7 @@ static const uint8_t VIEW_KNOB[NVIEWS][4] = {
     {K_JPSLOT, K_NONE, K_NONE, K_JPLOOP},
 };
 /* Setup's third page (FM1B_BLE): a Bluetooth MIDI device (FM1B_BLE_CENTRAL), and Bluetooth on or off */
-static const uint8_t BT_KNOB[4] = {FM1B_BLE_CENTRAL ? K_DEV : K_NONE, K_USBMODE, K_NONE, K_BT};
+static const uint8_t BT_KNOB[4] = {FM1B_BLE_CENTRAL ? K_DEV : K_NONE, K_USBMODE, K_OPMODE, K_BT};
 /* GLO short cycles the displayed pages: SETUP -> BLUETOOTH -> PROGRAM.
  * setup_pg == 1 (legacy TOUCH) is retained for compatibility, not visited. */
 #define SETUP_PAGES (FM1B_BLE ? 3 : 2)
@@ -1331,6 +1333,7 @@ static int knob_get(int k)
     case K_ATS: return proj.at_sens;
     case K_DEV: return btdev_pick();
     case K_BT: return !proj.ble_off;
+    case K_OPMODE: return ks_remote_mode;
     case K_USBMODE: return usb_host_requested;
     case K_PCEXT: return ks_pc_out_external();
     case K_PCINT: return ks_pc_out_internal();
@@ -1381,7 +1384,7 @@ static void knob_range(int k, int *lo, int *hi)
     case K_AMODE: *hi = NARP - 1; break;
     case K_ARATE: *hi = NRATE - 1; break;
     case K_AOCT: *lo = 1; *hi = 3; break;
-    case K_SOUND: case K_SNDIN: case K_TOUCH: case K_BT: case K_USBMODE: case K_PCEXT: case K_PCINT: *hi = 1; break;
+    case K_SOUND: case K_SNDIN: case K_TOUCH: case K_BT: case K_OPMODE: case K_USBMODE: case K_PCEXT: case K_PCINT: *hi = 1; break;
     case K_DEV: *hi = btdev_count() > 1 ? btdev_count() - 1 : 0; break;
     case K_CURVE: case K_ATS: *lo = -5; *hi = 5; break;
     case K_ATM: *hi = NAT - 1; break;
@@ -1435,6 +1438,7 @@ static void knob_name(int k, char *b)
     else if (k == K_SOVERLAY) put_s(b,"PAT LAYER");
     else if (k == K_ARRLEN) put_s(b, "LENGTH");
     else if (k == K_ARRCHAN) put_s(b, "CHANNEL");
+    else if (k == K_OPMODE) put_s(b, "OP MODE");
     else if (k == K_PCEXT) put_s(b, "PC EXT");
     else if (k == K_PCINT) put_s(b, "PC INT");
     else if (k == K_PCCHAN) put_s(b, "SONG CH");
@@ -1500,6 +1504,7 @@ static void knob_text(int k, char *b)
     case K_BT: put_s(b, v ? "On" : "Off"); break;
     case K_PCEXT: case K_PCINT: put_s(b, v ? "ON" : "OFF"); break;
     case K_PCCHAN: if(v==17)put_s(b,"ALL");else put_u(b,(uint32_t)v);break;
+    case K_OPMODE: put_s(b, v ? "REMOTE" : "KEYSTEP"); break;
     case K_USBMODE: put_s(b, v ? (plat_usb_host_state() == USBH_CONNECTED ? "MIDI" :
                     usb_host_reason == 1 ? "CHECK" :
                     usb_host_reason == 2 ? "LOW" :
@@ -1815,7 +1820,41 @@ static void knob_set(int k, int v)
         case K_ATM: at_off(); proj.at_mode = (uint8_t)v; touch_apply(); break;
         case K_CURVE: proj.vel_curve = (int8_t)v; touch_apply(); break;
         case K_ATS: proj.at_sens = (int8_t)v; break;
+        case K_OPMODE:
+            if ((uint8_t)v == ks_remote_mode)
+                return;
+
+            if (v && (eng_running() || ui.playing || ks_recording)) {
+                say("REMOTE FM1", "STOP FIRST");
+                return;
+            }
+
+            panic();
+            ks_okp_release();
+
+            if (v) {
+                ks_remote_previous_usb = usb_host_requested;
+                ks_remote_mode = 1u;
+                usb_host_requested = 0u;
+                usb_host_reason = 0u;
+                plat_usb_host(0);
+                say("REMOTE FM1", "USB CLIENT");
+            } else {
+                ks_remote_mode = 0u;
+                usb_host_requested = ks_remote_previous_usb;
+                usb_host_reason = 0u;
+                plat_usb_host(usb_host_requested);
+                say("KEYSTEP ONE", "LOCAL MODE");
+            }
+
+            ui.sig[1] = ui.sig[2] = 0u;
+            return;
+
         case K_USBMODE:
+            if (ks_remote_mode) {
+                say("REMOTE FM1", "EXIT MODE FIRST");
+                return;
+            }
             /* Send all-notes-off before USB changes its role. */
             panic();
             ks_okp_release();
@@ -3670,7 +3709,7 @@ static void footer_text(const char **a, const char **b, const char **c)
 static int knob_switch(int k)                    /* a few named positions: pips, not an arc */
 {
     return k == K_HOMEMODE || k == K_HOMESUST || k == K_ARP || k == K_CLOCK || k == K_GLOW || k == K_SOUND || k == K_SNDIN || k == K_AOCT ||
-           k == K_TOUCH || k == K_ATM || k == K_BT || k == K_USBMODE || k == K_PCEXT || k == K_PCINT;
+           k == K_TOUCH || k == K_ATM || k == K_BT || k == K_OPMODE || k == K_USBMODE || k == K_PCEXT || k == K_PCINT;
 }
 
 static void draw_knobs(void)
