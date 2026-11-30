@@ -115,6 +115,78 @@ static const uint8_t ks_rf_enc_map[NE] = {
     0, 1, 6, 2, 3, 4, 5
 };
 
+static void ks_rf_led_map(const uint8_t *m,
+                          uint32_t *btn,
+                          uint32_t *keys)
+{
+    uint32_t c, r;
+
+    *btn = 0;
+    *keys = 0;
+
+    for (c = 0; c < RFM_NCOL; c++) {
+        for (r = 1; r < 5u; r++) {
+            int id;
+
+            if (!(m[c] & (1u << r)))
+                continue;
+
+            id = FM1_KEYMAP[r][c];
+
+            if (id >= 14)
+                *keys |= 1u << (id - 14);
+            else if (id >= 0)
+                *btn |= 1u << ks_rf_btn_map[id];
+            else if (c == 8u && r == 1u)
+                *btn |= LED_PLAY_GREEN;
+        }
+    }
+}
+
+static void ks_rf_leds(const uint8_t *b, uint32_t len)
+{
+    uint8_t lit[RFM_NCOL];
+    uint8_t mid[RFM_NCOL];
+    uint8_t faint[RFM_NCOL];
+
+    uint32_t c;
+    uint32_t lb, lk, mb, mk, fb, fk;
+
+    if (!ks_rf_session || len < RFM_LEDS_LEN)
+        return;
+
+    for (c = 0; c < RFM_NCOL; c++) {
+        lit[c] = b[RFM_LEDS_LIT + c];
+
+        if (c == 8u &&
+            (b[RFM_LEDS_FLAGS] &
+             RFM_LEDS_F_PLAY_GREEN))
+            lit[c] |= 0x02u;
+
+        mid[c] =
+            (b[RFM_LEDS_MID + c] |
+             b[RFM_LEDS_DIM + c]) & ~lit[c];
+
+        faint[c] =
+            b[RFM_LEDS_FAINT + c] &
+            ~lit[c] & ~mid[c];
+    }
+
+    ks_rf_led_map(lit, &lb, &lk);
+    ks_rf_led_map(mid, &mb, &mk);
+    ks_rf_led_map(faint, &fb, &fk);
+
+    mb &= ~lb;
+    mk &= ~lk;
+
+    plat_lights(lb, lk,
+                (mb | fb) & ~lb,
+                (mk | fk) & ~lk, 2);
+
+    plat_lights_mid(
+        mb & ((1u << NB) - 1u), mk);
+}
+
 static uint32_t ks_rf_map_buttons(uint32_t raw)
 {
     uint32_t result = 0u;
@@ -300,7 +372,7 @@ static void ks_rf_hello(void)
 
     rf_wr16(h+RFM_HELLO_SCREEN_W, 240);
     rf_wr16(h+RFM_HELLO_SCREEN_H, 240);
-    rf_wr16(h+RFM_HELLO_CAPS, RFM_CAP_RLE | RFM_CAP_PAL);
+    rf_wr16(h+RFM_HELLO_CAPS, RFM_CAP_RLE | RFM_CAP_PAL | RFM_CAP_PLAY_GREEN);
 
     h[RFM_HELLO_INFLIGHT] = 1;
     h[RFM_HELLO_SESSION] = ks_rf_session;
@@ -363,6 +435,11 @@ static void ks_rf_message(void *ctx,
         if (ks_rf_session)
             ks_rf_panel();
 
+        return;
+    }
+
+    if (cmd == RFM_LEDS) {
+        ks_rf_leds(body, len);
         return;
     }
 
