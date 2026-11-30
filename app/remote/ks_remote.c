@@ -32,6 +32,9 @@ static uint8_t ks_rf_glo_held;
 static uint16_t ks_rf_rowbuf[RFM_W];
 static uint32_t ks_rf_frame_bytes;
 static uint32_t ks_rf_frame_error;
+static uint8_t ks_rf_ack_pending;
+static uint8_t ks_rf_ack_transport;
+static uint8_t ks_rf_ack[RFM_ACK_LEN];
 
 #define KS_RF_STAGE_PX 960u
 
@@ -289,7 +292,7 @@ static void ks_rf_hello(void)
     rf_wr32(h+31, FELUCCA_VENDOR_IN_N);
     rf_wr32(h+35, FELUCCA_VENDOR_OUT_N);
     rf_wr16(h+29, SXQ);
-    rf_wr16(h+39, 4096u);
+    rf_wr16(h+39, 128u);
     rf_wr16(h+41, KS_RF_BODY_MAX);
 
     for (i = 0; i < sizeof(id)-1 && i < 8; i++)
@@ -344,6 +347,9 @@ static void ks_rf_message(void *ctx,
 
     if (cmd == RFM_SESSION && len >= 1u) {
         ks_rf_session = body[0] != 0u;
+        ks_rf_ack_pending = 0u;
+        ks_rf_frame_bytes = 0u;
+        ks_rf_frame_error = 0u;
         ks_rf_keys = 0u;
         ks_rf_buttons = 0u;
         ks_rf_master = -1;
@@ -388,8 +394,16 @@ static void ks_rf_message(void *ctx,
 
             rf_wr32(ack + 7, ks_rf_frame_bytes);
 
-            ks_rf_send(RFM_FRAME_ACK,
-                       ack, sizeof(ack));
+            if (!ks_rf_send(RFM_FRAME_ACK,
+                            ack, sizeof(ack))) {
+                uint32_t i;
+
+                for (i = 0; i < RFM_ACK_LEN; i++)
+                    ks_rf_ack[i] = ack[i];
+
+                ks_rf_ack_transport = ks_rf_transport;
+                ks_rf_ack_pending = 1u;
+            }
 
             ks_rf_frame_bytes = 0u;
             ks_rf_frame_error = 0u;
@@ -443,6 +457,17 @@ static void ks_rf_poll(void)
 
     if (!usb.up || !usb.config || usb.suspended)
         return;
+
+    if (ks_rf_session && ks_rf_ack_pending) {
+        ks_rf_transport = ks_rf_ack_transport;
+
+        if (ks_rf_send(RFM_FRAME_ACK,
+                       ks_rf_ack, sizeof(ks_rf_ack)))
+            ks_rf_ack_pending = 0u;
+
+        if (ks_rf_ack_pending)
+            return;
+    }
 
     if (ks_rf_session &&
         plat_ms() - ks_rf_last_panel >= 500u) {
