@@ -27,6 +27,29 @@ static int32_t ks_rf_master = -1;
 static uint32_t ks_rf_glo_start;
 static uint8_t ks_rf_glo_held;
 
+static const uint8_t ks_rf_btn_map[RFM_NBTN] = {
+    B_OCTDN, B_OCTUP, B_FX, B_SEL,
+    B_ENV, B_LFO, B_EDIT, B_GLO,
+    B_HOME, B_SAVE, B_ARP, B_SEQ,
+    B_PLAY, B_REC
+};
+
+static const uint8_t ks_rf_enc_map[NE] = {
+    0, 1, 6, 2, 3, 4, 5
+};
+
+static uint32_t ks_rf_map_buttons(uint32_t raw)
+{
+    uint32_t result = 0u;
+    uint32_t i;
+
+    for (i = 0; i < RFM_NBTN; i++)
+        if (raw & (1u << ks_rf_btn_map[i]))
+            result |= 1u << i;
+
+    return result;
+}
+
 static void ks_rf_midi(uint32_t st, uint32_t d1, uint32_t d2)
 {
     plat_midi_send(pkt3(st, d1, d2), TO_USB);
@@ -76,6 +99,7 @@ static void ks_rf_input(void)
 
     ks_rf_keys = keys;
 
+    buttons = ks_rf_map_buttons(buttons);
     ch = buttons ^ ks_rf_buttons;
 
     for (i = 0; i < RFM_NBTN; i++) {
@@ -94,14 +118,14 @@ static void ks_rf_input(void)
 
     for (i = 0; i < RFM_NENC; i++) {
         e = plat_enc(i);
-        ks_rf_enc[i] = (int16_t)(ks_rf_enc[i] + e);
+        ks_rf_enc[ks_rf_enc_map[i]] = (int16_t)(ks_rf_enc[ks_rf_enc_map[i]] + e);
 
         while (e) {
             d = e > 63 ? 63 : e < -63 ? -63 : e;
 
             ks_rf_midi(
                 0xB0u | RFM_MIDI_BTN_CH,
-                RFM_MIDI_ENC_CC0 + i,
+                RFM_MIDI_ENC_CC0 + ks_rf_enc_map[i],
                 (uint32_t)(64 + d)
             );
 
@@ -224,7 +248,7 @@ static void ks_rf_panel(void)
             ks_rf_master < 0 ? 0u : (uint32_t)ks_rf_master);
 
     rf_wr32(b + RFM_PANEL_KEYS, plat_keys());
-    rf_wr16(b + RFM_PANEL_BUTTONS, plat_buttons());
+    rf_wr16(b + RFM_PANEL_BUTTONS, ks_rf_map_buttons(plat_buttons()));
 
     b[RFM_PANEL_FLAGS] =
         ks_rf_session ? RFM_PANEL_F_SESSION : 0u;
