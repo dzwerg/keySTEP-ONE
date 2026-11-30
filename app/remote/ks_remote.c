@@ -20,6 +20,121 @@ static uint8_t ks_rf_session_transport;
 static uint16_t ks_rf_keepalive;
 static uint32_t ks_rf_last_rx;
 static uint32_t ks_rf_last_panel;
+static uint32_t ks_rf_keys;
+static uint32_t ks_rf_buttons;
+static int16_t ks_rf_enc[RFM_NENC];
+static int32_t ks_rf_master = -1;
+static uint32_t ks_rf_glo_start;
+static uint8_t ks_rf_glo_held;
+
+static void ks_rf_midi(uint32_t st, uint32_t d1, uint32_t d2)
+{
+    plat_midi_send(pkt3(st, d1, d2), TO_USB);
+}
+
+static void ks_rf_input(void)
+{
+    uint32_t keys = plat_keys();
+    uint32_t buttons = plat_buttons();
+    uint32_t now = plat_ms();
+    uint32_t ch, i;
+    int32_t master, e, d;
+
+    /* GLO long: return to keySTEP ONE. */
+    if (buttons & (1u << B_GLO)) {
+        if (!ks_rf_glo_held) {
+            ks_rf_glo_held = 1u;
+            ks_rf_glo_start = now;
+        } else if (now - ks_rf_glo_start >= 1000u) {
+            ks_rf_glo_held = 0u;
+            ks_rf_session = 0u;
+            knob_set(K_OPMODE, 0);
+            ui.keys = keys;
+            ui.btn = buttons;
+            return;
+        }
+    } else {
+        ks_rf_glo_held = 0u;
+    }
+
+    if (!ks_rf_session)
+        return;
+
+    ch = keys ^ ks_rf_keys;
+
+    for (i = 0; i < RFM_NKEYS; i++) {
+        if (ch & (1u << i)) {
+            uint32_t on = (keys >> i) & 1u;
+
+            ks_rf_midi(
+                (on ? 0x90u : 0x80u) | RFM_MIDI_KEY_CH,
+                RFM_MIDI_KEY_NOTE0 + i,
+                on ? RFM_MIDI_KEY_VEL : 0u
+            );
+        }
+    }
+
+    ks_rf_keys = keys;
+
+    ch = buttons ^ ks_rf_buttons;
+
+    for (i = 0; i < RFM_NBTN; i++) {
+        if (ch & (1u << i)) {
+            uint32_t on = (buttons >> i) & 1u;
+
+            ks_rf_midi(
+                (on ? 0x90u : 0x80u) | RFM_MIDI_BTN_CH,
+                i,
+                on ? RFM_MIDI_BTN_VEL : 0u
+            );
+        }
+    }
+
+    ks_rf_buttons = buttons;
+
+    for (i = 0; i < RFM_NENC; i++) {
+        e = plat_enc(i);
+        ks_rf_enc[i] = (int16_t)(ks_rf_enc[i] + e);
+
+        while (e) {
+            d = e > 63 ? 63 : e < -63 ? -63 : e;
+
+            ks_rf_midi(
+                0xB0u | RFM_MIDI_BTN_CH,
+                RFM_MIDI_ENC_CC0 + i,
+                (uint32_t)(64 + d)
+            );
+
+            e -= d;
+        }
+    }
+
+    master = (int32_t)(plat_master() >> 2);
+
+    if (master > 1023)
+        master = 1023;
+
+    if (ks_rf_master < 0 ||
+        master - ks_rf_master >= 4 ||
+        ks_rf_master - master >= 4) {
+
+        uint32_t v14 = (uint32_t)master << 4;
+
+        ks_rf_midi(
+            0xB0u | RFM_MIDI_BTN_CH,
+            RFM_MIDI_MASTER_MSB,
+            v14 >> 7
+        );
+
+        ks_rf_midi(
+            0xB0u | RFM_MIDI_BTN_CH,
+            RFM_MIDI_MASTER_LSB,
+            v14 & 127u
+        );
+
+        ks_rf_master = master;
+    }
+}
 
 static int ks_rf_send(uint32_t cmd,
                       const uint8_t *body,
@@ -99,6 +214,15 @@ static void ks_rf_panel(void)
 {
     uint8_t b[RFM_PANEL_LEN] = {0};
 
+    uint32_t i;
+
+    for (i = 0; i < RFM_NENC; i++)
+        rf_wr16(b + RFM_PANEL_ENC + 2u*i,
+                (uint16_t)ks_rf_enc[i]);
+
+    rf_wr16(b + RFM_PANEL_MASTER,
+            ks_rf_master < 0 ? 0u : (uint32_t)ks_rf_master);
+
     rf_wr32(b + RFM_PANEL_KEYS, plat_keys());
     rf_wr16(b + RFM_PANEL_BUTTONS, plat_buttons());
 
@@ -122,6 +246,9 @@ static void ks_rf_message(void *ctx,
 
     if (cmd == RFM_SESSION && len >= 1u) {
         ks_rf_session = body[0] != 0u;
+        ks_rf_keys = 0u;
+        ks_rf_buttons = 0u;
+        ks_rf_master = -1;
         ks_rf_session_transport = ks_rf_transport;
 
         ks_rf_keepalive = len >= 3u ?

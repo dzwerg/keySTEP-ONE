@@ -113,9 +113,24 @@ int app_sysex(const uint8_t *p,uint32_t n)
 void app_frame(void)
 {
     ks_rf_poll();
+#ifndef PLAT_HOST
+    if (ks_remote_mode && ks_rf_session) {
+        ks_rf_input();
+        return;
+    }
+#endif
     ui_frame();
 }
-void app_input_only(void) { ui_input_only(); }
+void app_input_only(void)
+{
+#ifndef PLAT_HOST
+    if (ks_remote_mode && ks_rf_session) {
+        ks_rf_input();
+        return;
+    }
+#endif
+    ui_input_only();
+}
 void app_say(const char *a, const char *b) { ui_say(a, b); }
 void app_splash(void)                    /* ui.c's paper and ink */
 {
