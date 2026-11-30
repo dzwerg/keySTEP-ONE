@@ -173,3 +173,5 @@ void app_speak_dump(void);
 #define FELUCCA_VENDOR_OUT_N 1024u
 #define FELUCCA_VENDOR_RING_ATTR PLAT_POOL
 #endif
+
+#define FELUCCA_ID_WHOLE 1
