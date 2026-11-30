@@ -140,7 +140,7 @@ static void ks_rf_message(void *ctx,
         return;
     }
 
-    if (cmd == RF_HELLO && len == 0)
+    if (cmd == RF_HELLO)
         ks_rf_hello();
 
     else if (cmd == RF_ECHO)
