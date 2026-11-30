@@ -110,21 +110,47 @@ int app_sysex(const uint8_t *p,uint32_t n)
     return ksm2_rx_sysex(p,n);
 }
 
+#ifndef PLAT_HOST
+static uint8_t ks_rf_display_owner;
+#endif
+
 void app_frame(void)
 {
-    ks_rf_poll();
 #ifndef PLAT_HOST
-    if (ks_remote_mode && ks_rf_session) {
+    if (ks_remote_mode) {
+
+        if (!ks_rf_display_owner) {
+            lcd_sync();
+            lcd_fill(0, 0, 240, 240, 0);
+            lcd_sync();
+
+            ks_rf_display_owner = 1u;
+        }
+
+        ks_rf_poll();
         ks_rf_input();
         return;
     }
+
+    if (ks_rf_display_owner) {
+        lcd_sync();
+        lcd_fill(0, 0, 240, 240, K_BG);
+        lcd_sync();
+
+        ks_rf_display_owner = 0u;
+
+        ui_init();
+    }
 #endif
+
+    ks_rf_poll();
     ui_frame();
 }
+
 void app_input_only(void)
 {
 #ifndef PLAT_HOST
-    if (ks_remote_mode && ks_rf_session) {
+    if (ks_remote_mode) {
         ks_rf_input();
         return;
     }
